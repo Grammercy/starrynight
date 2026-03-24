@@ -2,9 +2,9 @@ import * as THREE from 'three'
 
 import type { SceneLabel, VisibleStar } from '../types'
 
-const MAX_STAR_LABELS = 18
+const MAX_STAR_LABELS = 28
 const MAX_CONSTELLATION_LABELS = 32
-const STAR_LABEL_MAGNITUDE = 2.2
+const STAR_LABEL_MAGNITUDE = 4.4
 const CONSTELLATION_STAR_MAGNITUDE = 4.8
 
 function brightnessWeight(magnitude: number) {

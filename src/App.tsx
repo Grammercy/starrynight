@@ -211,12 +211,12 @@ function App() {
           <header className="masthead">
             <p className="eyebrow">Precise Local Night Sky</p>
             <h1>Look up from exactly where you are.</h1>
-              <p className="lede">
+            <p className="lede">
               Starry Night uses your current latitude and longitude to draw the
               visible star field above your head right now using the live Yale
               Bright Star Catalog. Coordinates stay in your browser, and the
               Sun is intentionally excluded.
-              </p>
+            </p>
           </header>
 
           <section className="control-panel">
@@ -233,6 +233,14 @@ function App() {
             </div>
 
             <p className="supporting-copy">{geoMessage}</p>
+            <p className="supporting-copy">
+              Drag the sky or use the arrow keys to pan your camera from the
+              Earth surface.
+            </p>
+            <p className="supporting-copy">
+              Press <code>+</code> and <code>-</code> to zoom. Individual
+              star names appear once you zoom in further.
+            </p>
 
             <div className="telemetry-grid">
               <article>
@@ -272,7 +280,7 @@ function App() {
                   <p className="panel-label">Time Preview</p>
                   <p className="time-description">
                     {liveMode
-                      ? 'Live sky. Drag to preview a different hour.'
+                      ? 'Live sky. Use the slider to preview a different hour.'
                       : `Previewing ${timeOffsetMinutes > 0 ? '+' : ''}${timeOffsetMinutes} minutes from now.`}
                   </p>
                 </div>

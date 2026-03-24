@@ -22,6 +22,11 @@
 
 .sky-dome {
   cursor: grab;
+  touch-action: none;
+}
+
+.sky-dome.is-dragging {
+  cursor: grabbing;
 }
 
 .sky-glow {

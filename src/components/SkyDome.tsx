@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 
 import type { SceneLabel, VisibleStar } from '../types'
@@ -9,6 +9,16 @@ interface SkyDomeProps {
 }
 
 const DOME_RADIUS = 92
+const EARTH_RADIUS = 34
+const OBSERVER_HEIGHT = 1.7
+const MAX_PITCH = THREE.MathUtils.degToRad(84)
+const DRAG_YAW_PER_SCREEN = Math.PI * 0.9
+const DRAG_PITCH_PER_SCREEN = Math.PI * 0.75
+const KEY_ROTATION_SPEED = 0.022
+const MIN_ZOOM_LEVEL = 1
+const MAX_ZOOM_LEVEL = 8
+const ZOOM_SPEED_PER_SECOND = 1.8
+const STAR_LABEL_ZOOM_THRESHOLD = 2
 
 function seededUnit(id: string) {
   let hash = 2166136261
@@ -397,6 +407,20 @@ function buildHorizonRing() {
   )
 }
 
+function buildEarth() {
+  const geometry = new THREE.SphereGeometry(EARTH_RADIUS, 64, 64)
+  const material = new THREE.MeshStandardMaterial({
+    color: '#11263c',
+    roughness: 0.98,
+    metalness: 0,
+    flatShading: false,
+  })
+
+  const earth = new THREE.Mesh(geometry, material)
+  earth.receiveShadow = false
+  return earth
+}
+
 function disposeObject(object: THREE.Object3D) {
   if ('geometry' in object) {
     const geometry = object.geometry
@@ -408,8 +432,14 @@ function disposeObject(object: THREE.Object3D) {
   if ('material' in object) {
     const material = object.material
     if (Array.isArray(material)) {
-      material.forEach((entry) => entry.dispose())
+      material.forEach((entry) => {
+        const texturedMaterial = entry as THREE.Material & { map?: THREE.Texture | null }
+        texturedMaterial.map?.dispose()
+        entry.dispose()
+      })
     } else if (material instanceof THREE.Material) {
+      const texturedMaterial = material as THREE.Material & { map?: THREE.Texture | null }
+      texturedMaterial.map?.dispose()
       material.dispose()
     }
   }
@@ -420,9 +450,12 @@ export function SkyDome({ stars, labels }: SkyDomeProps) {
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null)
   const sceneRef = useRef<THREE.Scene | null>(null)
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
+  const skyGroupRef = useRef<THREE.Group | null>(null)
   const starsRef = useRef<THREE.Points | null>(null)
   const constellationLinesRef = useRef<THREE.LineSegments | null>(null)
   const labelsRef = useRef<THREE.Group | null>(null)
+  const [zoomLevel, setZoomLevel] = useState(1)
+  const showStarLabels = zoomLevel > STAR_LABEL_ZOOM_THRESHOLD
 
   useEffect(() => {
     const host = hostRef.current
@@ -441,32 +474,47 @@ export function SkyDome({ stars, labels }: SkyDomeProps) {
     host.appendChild(renderer.domElement)
 
     const scene = new THREE.Scene()
-    scene.add(buildAtmosphere())
-    scene.add(buildHorizonRing())
+    scene.add(new THREE.HemisphereLight('#6184a2', '#07111b', 0.52))
+
+    const keyLight = new THREE.DirectionalLight('#dbe8f7', 1.55)
+    keyLight.position.set(-28, 18, 30)
+    scene.add(keyLight)
+
+    const rimLight = new THREE.DirectionalLight('#5f89b1', 0.45)
+    rimLight.position.set(18, -10, -26)
+    scene.add(rimLight)
+
+    const earth = buildEarth()
+    scene.add(earth)
+
+    const observerRig = new THREE.Group()
+    observerRig.position.set(0, EARTH_RADIUS + OBSERVER_HEIGHT, 0)
+    scene.add(observerRig)
+
+    const skyGroup = new THREE.Group()
+    skyGroup.add(buildAtmosphere())
+    skyGroup.add(buildHorizonRing())
+    observerRig.add(skyGroup)
 
     const camera = new THREE.PerspectiveCamera(64, 1, 0.1, 300)
-    camera.position.set(0, 0.35, 0)
+    observerRig.add(camera)
 
     rendererRef.current = renderer
     sceneRef.current = scene
     cameraRef.current = camera
+    skyGroupRef.current = skyGroup
 
-    let pointerX = 0
-    let pointerY = 0
-    let yaw = 0
-    let pitch = 0
+    let yaw = 0.35
+    let pitch = 0.2
+    let targetYaw = yaw
+    let targetPitch = pitch
     let frameId = 0
-
-    const handlePointerMove = (event: PointerEvent) => {
-      const bounds = host.getBoundingClientRect()
-      pointerX = ((event.clientX - bounds.left) / bounds.width - 0.5) * 2
-      pointerY = ((event.clientY - bounds.top) / bounds.height - 0.5) * 2
-    }
-
-    const handlePointerLeave = () => {
-      pointerX = 0
-      pointerY = 0
-    }
+    let activePointerId: number | null = null
+    let dragX = 0
+    let dragY = 0
+    const pressedKeys = new Set<string>()
+    const zoomKeys = new Set<'in' | 'out'>()
+    let lastFrameTime = 0
 
     const resize = () => {
       const width = host.clientWidth || 1
@@ -487,22 +535,169 @@ export function SkyDome({ stars, labels }: SkyDomeProps) {
 
     const resizeObserver = new ResizeObserver(resize)
     resizeObserver.observe(host)
+
+    const handlePointerDown = (event: PointerEvent) => {
+      activePointerId = event.pointerId
+      dragX = event.clientX
+      dragY = event.clientY
+      host.classList.add('is-dragging')
+      host.setPointerCapture(event.pointerId)
+    }
+
+    const handlePointerMove = (event: PointerEvent) => {
+      if (activePointerId !== event.pointerId) {
+        return
+      }
+
+      const deltaX = event.clientX - dragX
+      const deltaY = event.clientY - dragY
+      dragX = event.clientX
+      dragY = event.clientY
+
+      const width = Math.max(1, host.clientWidth)
+      const height = Math.max(1, host.clientHeight)
+      targetYaw += deltaX * (DRAG_YAW_PER_SCREEN / width)
+      targetPitch = clamp(
+        targetPitch - deltaY * (DRAG_PITCH_PER_SCREEN / height),
+        -MAX_PITCH,
+        MAX_PITCH,
+      )
+    }
+
+    const clearDrag = (pointerId?: number) => {
+      if (pointerId !== undefined && activePointerId !== pointerId) {
+        return
+      }
+
+      if (activePointerId !== null && host.hasPointerCapture(activePointerId)) {
+        host.releasePointerCapture(activePointerId)
+      }
+
+      activePointerId = null
+      host.classList.remove('is-dragging')
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.target instanceof HTMLElement &&
+        event.target.closest('input, textarea, select, button')
+      ) {
+        return
+      }
+
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        return
+      }
+
+      if (
+        event.key === 'ArrowLeft' ||
+        event.key === 'ArrowRight' ||
+        event.key === 'ArrowUp' ||
+        event.key === 'ArrowDown'
+      ) {
+        event.preventDefault()
+        pressedKeys.add(event.key)
+        return
+      }
+
+      if (
+        event.key === '+' ||
+        event.key === '=' ||
+        event.code === 'NumpadAdd'
+      ) {
+        event.preventDefault()
+        zoomKeys.add('in')
+        return
+      }
+
+      if (
+        event.key === '-' ||
+        event.key === '_' ||
+        event.code === 'NumpadSubtract'
+      ) {
+        event.preventDefault()
+        zoomKeys.add('out')
+      }
+    }
+
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (
+        event.key === '+' ||
+        event.key === '=' ||
+        event.code === 'NumpadAdd'
+      ) {
+        zoomKeys.delete('in')
+      }
+
+      if (
+        event.key === '-' ||
+        event.key === '_' ||
+        event.code === 'NumpadSubtract'
+      ) {
+        zoomKeys.delete('out')
+      }
+
+      pressedKeys.delete(event.key)
+    }
+
+    const handleWindowBlur = () => {
+      pressedKeys.clear()
+      zoomKeys.clear()
+      clearDrag()
+    }
+
+    const handlePointerUp = (event: PointerEvent) => {
+      clearDrag(event.pointerId)
+    }
+
+    host.addEventListener('pointerdown', handlePointerDown)
     host.addEventListener('pointermove', handlePointerMove)
-    host.addEventListener('pointerleave', handlePointerLeave)
+    host.addEventListener('pointerup', handlePointerUp)
+    host.addEventListener('pointercancel', handlePointerUp)
+    window.addEventListener('keydown', handleKeyDown)
+    window.addEventListener('keyup', handleKeyUp)
+    window.addEventListener('blur', handleWindowBlur)
     resize()
 
     const animate = (time: number) => {
-      const driftYaw = Math.sin(time * 0.00012) * 0.03
-      const driftPitch = Math.cos(time * 0.00009) * 0.02
+      const deltaSeconds = lastFrameTime === 0 ? 0 : (time - lastFrameTime) / 1000
+      lastFrameTime = time
+      const keyRotationSpeed = KEY_ROTATION_SPEED / Math.max(1, camera.zoom)
 
-      yaw += ((pointerX * 0.28 + driftYaw) - yaw) * 0.05
-      pitch += ((pointerY * -0.18 + driftPitch) - pitch) * 0.05
+      if (pressedKeys.has('ArrowLeft')) {
+        targetYaw -= keyRotationSpeed
+      }
+      if (pressedKeys.has('ArrowRight')) {
+        targetYaw += keyRotationSpeed
+      }
+      if (pressedKeys.has('ArrowUp')) {
+        targetPitch = clamp(targetPitch + keyRotationSpeed * 0.9, -MAX_PITCH, MAX_PITCH)
+      }
+      if (pressedKeys.has('ArrowDown')) {
+        targetPitch = clamp(targetPitch - keyRotationSpeed * 0.9, -MAX_PITCH, MAX_PITCH)
+      }
 
-      camera.lookAt(
-        Math.sin(yaw) * 16,
-        95 + pitch * 14,
-        -Math.cos(yaw) * 16,
+      const zoomDirection = (zoomKeys.has('in') ? 1 : 0) - (zoomKeys.has('out') ? 1 : 0)
+      if (zoomDirection !== 0 && deltaSeconds > 0) {
+        setZoomLevel((current) =>
+          clamp(
+            current + zoomDirection * deltaSeconds * ZOOM_SPEED_PER_SECOND,
+            MIN_ZOOM_LEVEL,
+            MAX_ZOOM_LEVEL,
+          ),
+        )
+      }
+
+      yaw += (targetYaw - yaw) * 0.12
+      pitch += (targetPitch - pitch) * 0.12
+
+      const lookDirection = new THREE.Vector3(
+        Math.sin(yaw) * Math.cos(pitch),
+        Math.sin(pitch),
+        -Math.cos(yaw) * Math.cos(pitch),
       )
+      const lookTarget = observerRig.localToWorld(lookDirection.clone())
+      camera.lookAt(lookTarget)
 
       const material = starsRef.current?.material
       if (material instanceof THREE.ShaderMaterial) {
@@ -518,23 +713,31 @@ export function SkyDome({ stars, labels }: SkyDomeProps) {
     return () => {
       window.cancelAnimationFrame(frameId)
       resizeObserver.disconnect()
+      pressedKeys.clear()
+      zoomKeys.clear()
+      clearDrag()
+      window.removeEventListener('keydown', handleKeyDown)
+      window.removeEventListener('keyup', handleKeyUp)
+      window.removeEventListener('blur', handleWindowBlur)
+      host.removeEventListener('pointerdown', handlePointerDown)
       host.removeEventListener('pointermove', handlePointerMove)
-      host.removeEventListener('pointerleave', handlePointerLeave)
+      host.removeEventListener('pointerup', handlePointerUp)
+      host.removeEventListener('pointercancel', handlePointerUp)
 
-      if (starsRef.current) {
-        scene.remove(starsRef.current)
+      if (starsRef.current && skyGroupRef.current) {
+        skyGroupRef.current.remove(starsRef.current)
         disposeObject(starsRef.current)
         starsRef.current = null
       }
 
-      if (constellationLinesRef.current) {
-        scene.remove(constellationLinesRef.current)
+      if (constellationLinesRef.current && skyGroupRef.current) {
+        skyGroupRef.current.remove(constellationLinesRef.current)
         disposeObject(constellationLinesRef.current)
         constellationLinesRef.current = null
       }
 
-      if (labelsRef.current) {
-        scene.remove(labelsRef.current)
+      if (labelsRef.current && skyGroupRef.current) {
+        skyGroupRef.current.remove(labelsRef.current)
         labelsRef.current.traverse(disposeObject)
         labelsRef.current = null
       }
@@ -544,6 +747,7 @@ export function SkyDome({ stars, labels }: SkyDomeProps) {
       rendererRef.current = null
       sceneRef.current = null
       cameraRef.current = null
+      skyGroupRef.current = null
 
       if (host.contains(renderer.domElement)) {
         host.removeChild(renderer.domElement)
@@ -552,40 +756,46 @@ export function SkyDome({ stars, labels }: SkyDomeProps) {
   }, [])
 
   useEffect(() => {
-    const scene = sceneRef.current
-    if (!scene) {
+    const camera = cameraRef.current
+    if (!camera) {
+      return
+    }
+
+    camera.zoom = zoomLevel
+    camera.updateProjectionMatrix()
+  }, [zoomLevel])
+
+  useEffect(() => {
+    const skyGroup = skyGroupRef.current
+    if (!skyGroup) {
       return
     }
 
     if (starsRef.current) {
-      scene.remove(starsRef.current)
+      skyGroup.remove(starsRef.current)
       disposeObject(starsRef.current)
       starsRef.current = null
     }
 
     if (constellationLinesRef.current) {
-      scene.remove(constellationLinesRef.current)
+      skyGroup.remove(constellationLinesRef.current)
       disposeObject(constellationLinesRef.current)
       constellationLinesRef.current = null
     }
 
     if (labelsRef.current) {
-      scene.remove(labelsRef.current)
+      skyGroup.remove(labelsRef.current)
       labelsRef.current.traverse(disposeObject)
       labelsRef.current = null
     }
 
     const starPoints = buildStarPoints(stars)
-    scene.add(starPoints)
+    skyGroup.add(starPoints)
     starsRef.current = starPoints
 
     const constellationLines = buildConstellationLines(stars)
-    scene.add(constellationLines)
+    skyGroup.add(constellationLines)
     constellationLinesRef.current = constellationLines
-
-    const labelSprites = buildLabelSprites(labels)
-    scene.add(labelSprites)
-    labelsRef.current = labelSprites
 
     const material = starPoints.material
     if (material instanceof THREE.ShaderMaterial) {
@@ -594,7 +804,28 @@ export function SkyDome({ stars, labels }: SkyDomeProps) {
         2,
       )
     }
-  }, [labels, stars])
+  }, [stars])
+
+  useEffect(() => {
+    const skyGroup = skyGroupRef.current
+    if (!skyGroup) {
+      return
+    }
+
+    if (labelsRef.current) {
+      skyGroup.remove(labelsRef.current)
+      labelsRef.current.traverse(disposeObject)
+      labelsRef.current = null
+    }
+
+    const visibleLabels = showStarLabels
+      ? labels
+      : labels.filter((label) => label.kind !== 'star')
+
+    const labelSprites = buildLabelSprites(visibleLabels)
+    skyGroup.add(labelSprites)
+    labelsRef.current = labelSprites
+  }, [labels, showStarLabels])
 
   return <div className="sky-dome" ref={hostRef} aria-hidden="true" />
 }
