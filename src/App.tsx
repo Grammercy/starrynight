@@ -8,11 +8,13 @@ import {
 
 import './App.css'
 import { SkyDome } from './components/SkyDome'
+import { buildSceneLabels } from './lib/labels'
 import {
   describeGeolocationError,
   getPreciseLocation,
   watchPreciseLocation,
 } from './lib/location'
+import { loadOnlineStarCatalog } from './lib/starCatalog'
 import { computeVisibleStars } from './lib/sky'
 import type { ObserverLocation, StarRecord } from './types'
 
@@ -44,26 +46,22 @@ function App() {
         : [],
     [catalog, catalogStatus, location, deferredDate],
   )
+  const sceneLabels = useMemo(() => buildSceneLabels(visibleStars), [visibleStars])
 
   useEffect(() => {
-    let cancelled = false
+    const abortController = new AbortController()
 
     async function loadCatalog() {
       try {
-        const response = await fetch('/star-catalog.json')
-        if (!response.ok) {
-          throw new Error(`Catalog request failed with ${response.status}`)
-        }
-
-        const payload = (await response.json()) as StarRecord[]
-        if (cancelled) {
+        const payload = await loadOnlineStarCatalog(abortController.signal)
+        if (abortController.signal.aborted) {
           return
         }
 
         setCatalog(payload)
         setCatalogStatus('ready')
       } catch {
-        if (cancelled) {
+        if (abortController.signal.aborted) {
           return
         }
 
@@ -74,7 +72,7 @@ function App() {
     loadCatalog()
 
     return () => {
-      cancelled = true
+      abortController.abort()
     }
   }, [])
 
@@ -207,17 +205,18 @@ function App() {
   return (
     <main className="app-shell">
       <section className="sky-stage">
-        <SkyDome stars={visibleStars} />
+        <SkyDome stars={visibleStars} labels={sceneLabels} />
         <div className="sky-glow" />
         <div className="overlay">
           <header className="masthead">
             <p className="eyebrow">Precise Local Night Sky</p>
             <h1>Look up from exactly where you are.</h1>
-            <p className="lede">
+              <p className="lede">
               Starry Night uses your current latitude and longitude to draw the
-              visible star field above your head right now. Coordinates stay in
-              your browser, and the Sun is intentionally excluded.
-            </p>
+              visible star field above your head right now using the live Yale
+              Bright Star Catalog. Coordinates stay in your browser, and the
+              Sun is intentionally excluded.
+              </p>
           </header>
 
           <section className="control-panel">
@@ -262,8 +261,8 @@ function App() {
 
             {catalogStatus === 'error' && (
               <p className="supporting-copy">
-                The local star catalog could not be loaded, so the sky cannot be
-                drawn yet.
+                The online star catalog could not be loaded, so the sky cannot
+                be drawn yet.
               </p>
             )}
 

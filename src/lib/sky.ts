@@ -7,8 +7,13 @@ function clamp(value: number, min: number, max: number) {
 }
 
 function magnitudeToBrightness(magnitude: number) {
-  const normalized = 1 - (magnitude + 1.5) / 8
-  return clamp(normalized, 0.12, 1)
+  const brightestVisible = -1.46
+  const dimmestVisible = 6.5
+  const minFlux = 10 ** (-0.4 * (dimmestVisible - brightestVisible))
+  const relativeFlux = 10 ** (-0.4 * (magnitude - brightestVisible))
+  const normalizedFlux = (relativeFlux - minFlux) / (1 - minFlux)
+
+  return clamp(normalizedFlux ** 0.38, 0.16, 1)
 }
 
 export function computeVisibleStars(
@@ -38,15 +43,19 @@ export function computeVisibleStars(
     }
 
     const screenBrightness = magnitudeToBrightness(star.magnitude)
+    const size = 1.4 + screenBrightness ** 0.9 * 7.4
 
     visibleStars.push({
       id: star.id,
       label: star.label,
+      constellation: star.constellation,
+      constellationName: star.constellationName,
       altitude: horizontal.altitude,
       azimuth: horizontal.azimuth,
       magnitude: star.magnitude,
+      temperatureKelvin: star.temperatureKelvin,
       screenBrightness,
-      size: 1.2 + screenBrightness * 5.6,
+      size,
     })
   }
 
